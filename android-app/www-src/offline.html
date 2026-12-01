@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Offline — Husen Online Marketing</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Ethiopic", sans-serif;
+      background: #faf7f5; color: #1f2937; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center; padding: 24px 16px; text-align: center;
+    }
+    .card { background: #fff; border-radius: 20px; padding: 28px 22px; max-width: 420px; width: 100%; box-shadow: 0 10px 30px rgba(0,0,0,.06); border: 1px solid rgba(0,0,0,.05); }
+    .logo { width: 76px; height: 76px; border-radius: 50%; margin: 0 auto 16px; display: block; }
+    h1 { font-size: 1.3rem; margin-bottom: 8px; color: #111827; }
+    .sub { color: #4b5563; font-size: .95rem; line-height: 1.5; margin-bottom: 16px; }
+    .lang { text-align: left; border-top: 1px solid #f3f4f6; padding-top: 14px; display: grid; gap: 10px; }
+    .lang b { display: block; font-size: .74rem; text-transform: uppercase; color: #9ca3af; letter-spacing: .04em; }
+    .lang p { font-size: .9rem; color: #374151; line-height: 1.45; }
+    .actions { display: grid; gap: 10px; margin-top: 20px; }
+    .btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; border-radius: 12px; font-weight: 700; font-size: .95rem; text-decoration: none; border: 0; cursor: pointer; }
+    .primary { background: #d92a2a; color: #fff; }
+    .secondary { background: #f3ede7; color: #1f2937; }
+    .tg { background: #229ed9; color: #fff; }
+    .note { margin-top: 18px; font-size: .78rem; color: #9ca3af; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="__LOGO_DATA_URI__" alt="Husen Online Marketing">
+    <h1>No internet connection</h1>
+    <p class="sub">We couldn't reach the store. Check your connection and try again — or order by phone or Telegram.</p>
+    <div class="lang">
+      <div><b>አማርኛ</b><p>የኢንተርኔት ግንኙነት የለም። በስልክ ወይም በቴሌግራም በቀጥታ ማዘዝ ይችላሉ።</p></div>
+      <div><b>Afaan Oromoo</b><p>Sararri intarneetii hin jiru. Bilbilaan ykn karaa Telegiraamiin kallattiin ajajuu dandeessu.</p></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn primary" id="retry">Retry / ዳግም ሞክር</button>
+      <a class="btn secondary" href="tel:0923245529">Call us: 0923245529</a>
+      <a class="btn tg" href="https://t.me/husenonlinemarket">Telegram: @husenonlinemarket</a>
+    </div>
+    <p class="note">Husen Online Marketing • Adama, Ethiopia</p>
+  </main>
+  <!-- Self-contained on purpose: with server.url set, Capacitor serves only this exact file
+       locally, so no other local scripts/images can be referenced. -->
+  <script>
+    (function () {
+      var STORE = '__STORE_URL__';
+      function retry() { window.location.replace(STORE + '/'); }
+      document.getElementById('retry').addEventListener('click', retry);
+      window.addEventListener('online', retry);
+    })();
+  </script>
+</body>
+</html>

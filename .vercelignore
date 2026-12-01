@@ -1,0 +1,8 @@
+# Keep the separately deployed projects out of the public storefront's deployment,
+# so the live website's files stay exactly as before.
+# (Leading "/" anchors to this folder, so the admin portal's own Vercel project —
+#  Root Directory = admin-portal — is not affected by these rules.)
+/admin-portal
+/android-app
+/docs
+/.claude

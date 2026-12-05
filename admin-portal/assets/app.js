@@ -115,13 +115,16 @@
   });
 
   // ------------------------------------------------------------------ session
-  function saveSession(user, remember) {
-    var payload = JSON.stringify({ user: user, at: Date.now(), remember: !!remember });
+  // The session keeps the signed token from /api/admin/login. The server decides how long it is
+  // valid (about 12 hours); after that the portal asks for the password again.
+  function saveSession(user, remember, token) {
+    var payload = JSON.stringify({ user: user, token: token || null, at: Date.now(), remember: !!remember });
     try {
       sessionStorage.setItem(SESSION_KEY, payload);
       if (remember) localStorage.setItem(SESSION_KEY, payload);
       else localStorage.removeItem(SESSION_KEY);
     } catch (e) {}
+    API.setToken(token || null);
   }
 
   function loadSession() {
@@ -136,7 +139,9 @@
         var s = JSON.parse(raw);
         if (!s || !s.user || !s.user.username) continue;
         if (s.remember && Date.now() - (s.at || 0) > maxAge) { stores[i].removeItem(SESSION_KEY); continue; }
-        saveSession(s.user, s.remember); // slide the expiry window
+        // No token (saved before sign-in tokens existed) or an expired one → sign in again.
+        if (!s.token || API.tokenExpiry(s.token) <= Date.now() + 60000) { stores[i].removeItem(SESSION_KEY); continue; }
+        saveSession(s.user, s.remember, s.token); // slide the expiry window
         return s.user;
       } catch (e) {}
     }
@@ -146,14 +151,12 @@
   function clearSession() {
     try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
     try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+    API.setToken(null);
   }
 
   // ------------------------------------------------------------------ auth UI
-  function initAuthScreen() {
-    $('authStoreLink').href = STORE_URL || '#';
-    $('topStoreLink').href = STORE_URL || '#';
-
-    // Use the real account list when available (falls back to owner/staff in the markup).
+  // Use the real account list once signed in (the login screen falls back to owner/staff in the markup).
+  function loadAccounts() {
     API.listUsers().then(function (d) {
       if (!d || !Array.isArray(d.users) || !d.users.length) return;
       var users = d.users.slice().sort(function (a, b) { return (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1); });
@@ -168,6 +171,16 @@
         }).join('');
       }
     }).catch(function () {});
+  }
+
+  function initAuthScreen() {
+    $('authStoreLink').href = STORE_URL || '#';
+    $('topStoreLink').href = STORE_URL || '#';
+
+    // Session expired or rejected by the server → back to the login screen.
+    API.onUnauthorized(function () {
+      if (S.user) logout('Your session has expired. Please sign in again.');
+    });
 
     $('loginForm').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -186,7 +199,7 @@
         var d = await API.login(username, password);
         if (!d.user) throw new Error('Unexpected server response');
         $('loginPassword').value = '';
-        saveSession(d.user, $('loginRemember').checked);
+        saveSession(d.user, $('loginRemember').checked, d.token);
         enterApp(d.user, true);
       } catch (err) {
         errEl.textContent = err.status === 401 ? 'Incorrect account or password.' : err.message;
@@ -216,6 +229,7 @@
     refreshOrders();
     loadSettings();
     loadCategories();
+    loadAccounts();
     startPolling();
   }
 
@@ -789,7 +803,9 @@
       $('setCbeName').value = s.cbeAccountName || '';
       $('setTelebirrPhone').value = s.telebirrPhone || '';
       $('setTelebirrName').value = s.telebirrAccountName || '';
-      $('setChapaKey').value = s.chapaSecretKey || '';
+      // The server never sends the stored Chapa key back; a blank field keeps it.
+      $('setChapaKey').value = '';
+      $('setChapaKey').placeholder = s.hasChapaKey ? 'Key saved. Leave blank to keep it.' : 'CHASECK_TEST-…';
     } catch (err) {
       toast('Could not load payment settings: ' + err.message, 'err');
     }
@@ -810,7 +826,11 @@
       }
       setBusy($('saveSettingsBtn'), true, 'Saving…');
       try {
-        await API.saveSettings(body);
+        var saved = await API.saveSettings(body);
+        $('setChapaKey').value = '';
+        if (saved && saved.settings) {
+          $('setChapaKey').placeholder = saved.settings.hasChapaKey ? 'Key saved. Leave blank to keep it.' : 'CHASECK_TEST-…';
+        }
         toast('Payment accounts saved — customers see them at checkout now.');
       } catch (err) {
         toast('Could not save payment accounts: ' + err.message, 'err');

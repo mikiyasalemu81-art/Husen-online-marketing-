@@ -27,15 +27,28 @@ function loadEnv() {
 
 loadEnv();
 
+// Local runs without ADMIN_SESSION_SECRET get a random per-process secret (admin sign-ins last until
+// the server restarts). The Vercel deployment has no such fallback and needs the env var.
+if (String(process.env.ADMIN_SESSION_SECRET || '').trim().length < 32) {
+  process.env.ADMIN_SESSION_SECRET = require('crypto').randomBytes(32).toString('hex');
+  console.warn('[CONFIG] ADMIN_SESSION_SECRET not set in .env: using a temporary random secret for this run.');
+}
+
 const PORT = parseInt(process.env.PORT, 10) || 3000;
-const SMS_API_KEY = process.env.SMS_API_KEY || 'RLVE915IEZOJLRO847T4PL8OVCZIOT4RLUCALL63';
+// Secrets come only from the environment / .env. Nothing secret is hard-coded here.
+const SMS_API_KEY = process.env.SMS_API_KEY || '';
 const CHAPA_SECRET_KEY = process.env.CHAPA_SECRET_KEY || 'CHASECK_TEST-sample';
 // OWNER_PHONE set to 0907173634 (+251907173634) for receiving new order SMS notifications
 const OWNER_PHONE = process.env.OWNER_PHONE || '0907173634';
 const CLOUD_NAME = process.env.CLOUD_NAME || 'trkihe9m';
 const UPLOAD_PRESET = process.env.UPLOAD_PRESET || 'Husenonlinemarketing';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'husenonlinemarketing1234';
+// Optional owner "master" password. When ADMIN_PASSWORD is not set, only stored accounts can sign in.
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
 const OWNER_CHAT_PHONE = '0923245529';
+
+function matchesAdminPassword(password) {
+  return Boolean(ADMIN_PASSWORD) && typeof password === 'string' && password === ADMIN_PASSWORD;
+}
 
 console.log('[CONFIG] SMS_API_KEY loaded:', SMS_API_KEY ? 'Present (length: ' + SMS_API_KEY.length + ')' : 'Missing');
 console.log('[CONFIG] CHAPA_SECRET_KEY loaded:', CHAPA_SECRET_KEY ? 'Present' : 'Missing');
@@ -47,6 +60,7 @@ console.log('[CONFIG] OWNER_CHAT_PHONE (Telegram / Direct Call):', OWNER_CHAT_PH
 const { getStoreData, saveStoreData } = require('./api/cloudStorage.js');
 const { hashPassword, verifyPassword, getDefaultUsers, sanitizeUser } = require('./api/authHelper.js');
 const db = require('./api/db.js');
+const adminSession = require('./api/_adminSession.js');
 
 // ==========================================================================
 // 2. PERSISTENT STORAGE: PRODUCTS & SETTINGS
@@ -418,6 +432,16 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
   const pathname = parsedUrl.pathname;
 
+  // --- ADMIN SESSION GUARD (same rules as api/index.js) ---
+  if (adminSession.requiresAdmin(req.method, pathname)) {
+    const auth = adminSession.authorize(req);
+    if (!auth.ok) {
+      res.writeHead(auth.status, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, auth.headers));
+      res.end(JSON.stringify(auth.body));
+      return;
+    }
+  }
+
   // --- API ROUTE: Products CRUD ---
   if (pathname === '/api/products') {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
@@ -495,19 +519,25 @@ const server = http.createServer(async (req, res) => {
   // --- API ROUTE: Payment Settings (CBE & Telebirr Accounts) ---
   if (pathname === '/api/settings') {
     if (req.method === 'GET') {
+      // Public: payment account details for checkout, plus hasChapaKey. The Chapa secret never leaves the server.
       const settings = await db.getStoreSettings();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, settings }));
+      res.end(JSON.stringify({ success: true, settings: adminSession.toPublicSettings(settings) }));
       return;
     }
 
     if (req.method === 'POST') {
       try {
-        const newSettings = await readRequestBody(req);
-        await db.saveStoreSettings(newSettings, 'owner');
+        const update = adminSession.settingsUpdateFromBody(await readRequestBody(req));
+        const saved = await db.saveStoreSettings(update, 'owner');
+        if (!saved) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Could not save settings to the database. Please try again.' }));
+          return;
+        }
         const settings = await db.getStoreSettings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true, settings }));
+        res.end(JSON.stringify({ success: true, settings: adminSession.toPublicSettings(settings) }));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: false, error: err.message }));
@@ -634,6 +664,11 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ success: false, error: 'Password is required' }));
         return;
       }
+      if (!adminSession.isConfigured()) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: adminSession.NOT_CONFIGURED_MESSAGE }));
+        return;
+      }
 
       const store = await getStoreData();
       const users = store.users && store.users.length > 0 ? store.users : getDefaultUsers();
@@ -652,14 +687,17 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Legacy fallback check for ADMIN_PASSWORD env
-      const isLegacyOwner = (!matchedUser || matchedUser.role === 'owner') && password === ADMIN_PASSWORD;
+      const isLegacyOwner = (!matchedUser || matchedUser.role === 'owner') && matchesAdminPassword(password);
 
       if ((matchedUser && verifyPassword(password, matchedUser.passwordHash)) || isLegacyOwner) {
         const userObj = matchedUser ? sanitizeUser(matchedUser) : { id: 'usr-owner', username: 'owner', name: 'Store Owner', role: 'owner' };
+        const { token, expiresAt } = adminSession.issueToken(userObj);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           success: true,
-          user: userObj
+          user: userObj,
+          token,
+          expiresAt
         }));
       } else {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -694,7 +732,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      const isLegacyMatch = password === ADMIN_PASSWORD;
+      const isLegacyMatch = matchesAdminPassword(password);
 
       if ((matchedUser && verifyPassword(password, matchedUser.passwordHash)) || isLegacyMatch) {
         const userObj = matchedUser ? sanitizeUser(matchedUser) : { id: 'usr-owner', username: 'owner', name: 'Store Owner', role: 'owner' };
@@ -759,7 +797,7 @@ const server = http.createServer(async (req, res) => {
       const user = users[userIndex];
       // Verify current password first (or legacy env match for owner)
       const isCurrentValid = verifyPassword(currentPassword, user.passwordHash) ||
-                             (user.role === 'owner' && currentPassword === ADMIN_PASSWORD);
+                             (user.role === 'owner' && matchesAdminPassword(currentPassword));
 
       if (!isCurrentValid) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -826,7 +864,7 @@ const server = http.createServer(async (req, res) => {
       // Verify owner
       const ownerUser = users.find(u => u.username.toLowerCase() === ownerUsername && u.role === 'owner');
       const isOwnerValid = (ownerUser && verifyPassword(ownerPassword, ownerUser.passwordHash)) ||
-                           ownerPassword === ADMIN_PASSWORD;
+                           matchesAdminPassword(ownerPassword);
 
       if (!isOwnerValid) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -976,8 +1014,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/chapa/initialize') {
     try {
       const reqData = await readRequestBody(req);
-      const store = await getStoreData();
-      const activeKey = (store && store.settings && store.settings.chapaSecretKey) || process.env.CHAPA_SECRET_KEY || CHAPA_SECRET_KEY;
+      // Key saved from the admin Payment settings (database), else the CHAPA_SECRET_KEY env var.
+      const storedSettings = await db.getStoreSettings();
+      const activeKey = (storedSettings && storedSettings.chapaSecretKey) || process.env.CHAPA_SECRET_KEY || CHAPA_SECRET_KEY;
 
       const tx_ref = reqData.tx_ref || ('HOM-tx-' + Date.now());
       const cleanPhone = (reqData.phone_number || '').replace(/[^0-9]/g, '');

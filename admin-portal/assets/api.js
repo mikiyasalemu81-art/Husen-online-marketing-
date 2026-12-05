@@ -2,12 +2,32 @@
  * Husen Admin Portal — data layer.
  * Talks ONLY to the existing store API (/api/...) with the exact request/response
  * shapes the website's built-in admin already uses. No new endpoints, no schema changes.
+ * Every request carries the admin session token (Authorization: Bearer) once signed in.
  */
 (function () {
   'use strict';
 
   var CFG = window.HUSEN_ADMIN_CONFIG || {};
   var BASE = String(CFG.apiBase || '').replace(/\/+$/, '');
+
+  // Signed admin session token from POST /api/admin/login (sent as "Authorization: Bearer …").
+  var sessionToken = null;
+  var unauthorizedHandler = null;
+
+  function setToken(token) { sessionToken = token ? String(token) : null; }
+  function onUnauthorized(fn) { unauthorizedHandler = typeof fn === 'function' ? fn : null; }
+
+  // Expiry (ms since epoch) read from the token's payload; 0 when it cannot be read.
+  function tokenExpiry(token) {
+    try {
+      var part = String(token || '').split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (part.length % 4) part += '=';
+      var payload = JSON.parse(atob(part));
+      return typeof payload.exp === 'number' ? payload.exp * 1000 : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
 
   function url(path) { return BASE + path; }
 
@@ -18,6 +38,8 @@
       cache: 'no-store',
       headers: Object.assign({ 'Accept': 'application/json' }, opts.headers || {})
     };
+    var sentToken = sessionToken;
+    if (sentToken) init.headers['Authorization'] = 'Bearer ' + sentToken;
     if (opts.json !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opts.json);
@@ -38,6 +60,21 @@
     var text = await res.text();
     if (text) {
       try { data = JSON.parse(text); } catch (parseErr) { data = { raw: text }; }
+    }
+    // Missing, expired or rejected session → back to the login screen.
+    // (Other 401s, such as a wrong current password, do not carry authRequired.)
+    if (res.status === 401 && data && data.authRequired) {
+      var authErr = new Error('Your session has expired. Please sign in again.');
+      authErr.status = 401;
+      authErr.authExpired = true;
+      authErr.data = data;
+      if (sentToken && sentToken === sessionToken) {
+        sessionToken = null;
+        if (unauthorizedHandler) {
+          try { unauthorizedHandler(authErr); } catch (handlerErr) { /* ignore */ }
+        }
+      }
+      throw authErr;
     }
     // opts.softFail: return {success:false,…} bodies to the caller instead of throwing
     // (e.g. /api/admin/test-sms answers HTTP 200 with the SMS gateway's status).
@@ -224,6 +261,9 @@
   }
 
   window.HusenAPI = {
+    setToken: setToken,
+    onUnauthorized: onUnauthorized,
+    tokenExpiry: tokenExpiry,
     login: login,
     changePassword: changePassword,
     resetStaffPassword: resetStaffPassword,

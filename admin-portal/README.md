@@ -93,3 +93,7 @@ portal never touches, rebuilds or changes the live storefront.
 ## Security note
 
 The sign-in screen uses the server's existing password check, exactly like the built-in admin.
+`POST /api/admin/login` also returns a signed session token (valid about 12 hours). The portal keeps it
+in the session entry and sends it as `Authorization: Bearer <token>` on every `/api/*` call; when the
+server answers `401` with `authRequired`, the portal returns to the sign-in screen. The token is
+signed with the store's `ADMIN_SESSION_SECRET` env var, so the portal itself still needs no secrets.

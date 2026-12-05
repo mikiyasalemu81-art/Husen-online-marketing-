@@ -10,10 +10,10 @@
  * - Navigation Fallback: Cached shell or friendly /offline.html
  */
 
-// Service Worker Cache Version: Bumped to v8 (never intercept Cloudinary CDN, let browser stream directly)
-const CACHE_NAME = 'husen-app-shell-v8';
-const DATA_CACHE_NAME = 'husen-data-v8';
-const STATIC_CACHE_NAME = 'husen-static-v8';
+// Service Worker Cache Version: Bumped to v9 (app.js v4.2 admin sign-in sessions; reloads open tabs onto the new code)
+const CACHE_NAME = 'husen-app-shell-v9';
+const DATA_CACHE_NAME = 'husen-data-v9';
+const STATIC_CACHE_NAME = 'husen-static-v9';
 
 const APP_SHELL_FILES = [
   '/',
@@ -22,6 +22,7 @@ const APP_SHELL_FILES = [
   '/style.css?v=4.0',
   '/style.css?v=3.5',
   '/style.css',
+  '/app.js?v=4.2',
   '/app.js?v=4.1',
   '/app.js?v=4.0',
   '/app.js?v=3.5',

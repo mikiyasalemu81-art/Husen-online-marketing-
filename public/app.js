@@ -429,6 +429,48 @@
     } catch (e) {}
   }
 
+  // Admin session token: signed by the server at /api/admin/login (valid about 12 hours) and
+  // sent as "Authorization: Bearer ..." on every admin request. Stored next to hom_admin_user.
+  const ADMIN_TOKEN_KEY = 'hom_admin_token';
+  let onAdminSessionExpired = null;
+
+  function getAdminTokenExpiry(token) {
+    try {
+      let part = String(token || '').split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (part.length % 4) part += '=';
+      const payload = JSON.parse(atob(part));
+      return typeof payload.exp === 'number' ? payload.exp * 1000 : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function getValidAdminToken() {
+    const token = getStorage('local', ADMIN_TOKEN_KEY);
+    return token && getAdminTokenExpiry(token) > Date.now() ? token : null;
+  }
+
+  async function adminFetch(url, options = {}) {
+    const token = getStorage('local', ADMIN_TOKEN_KEY);
+    const headers = Object.assign({}, options.headers || {});
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(url, Object.assign({}, options, { headers }));
+    if (res.status === 401) {
+      let body = null;
+      try { body = await res.clone().json(); } catch (e) {}
+      // Only a missing/expired session carries authRequired (a wrong current password does not).
+      if (body && body.authRequired) {
+        if (token && token === getStorage('local', ADMIN_TOKEN_KEY) && typeof onAdminSessionExpired === 'function') {
+          onAdminSessionExpired();
+        }
+        const err = new Error('Admin session expired. Please log in again.');
+        err.authExpired = true;
+        throw err;
+      }
+    }
+    return res;
+  }
+
   function openElement(el) {
     if (!el) return;
     el.classList.add('active', 'open');
@@ -583,7 +625,7 @@
     selectedManualSubMethod: 'Manual CBE',
     
     // Admin state & Cloudinary config
-    adminUnlocked: localStorage.getItem('hom_admin_logged_in') === 'true',
+    adminUnlocked: localStorage.getItem('hom_admin_logged_in') === 'true' && Boolean(getValidAdminToken()),
     currentUser: (() => {
       try {
         const u = localStorage.getItem('hom_admin_user');
@@ -1053,7 +1095,8 @@
     if (dom.settingCbeName) dom.settingCbeName.value = state.settings.cbeAccountName || '';
     if (dom.settingTelebirrPhone) dom.settingTelebirrPhone.value = state.settings.telebirrPhone || '';
     if (dom.settingTelebirrName) dom.settingTelebirrName.value = state.settings.telebirrAccountName || '';
-    if (dom.settingChapaKey && state.settings.chapaSecretKey) dom.settingChapaKey.value = state.settings.chapaSecretKey;
+    // The server never sends the stored Chapa key back; a blank field keeps it.
+    if (dom.settingChapaKey && state.settings.hasChapaKey) dom.settingChapaKey.placeholder = 'Key saved. Leave blank to keep it.';
   }
 
   // ==========================================================================
@@ -2430,7 +2473,7 @@
       const formData = new FormData();
       const fileName = blobOrFile.name || 'photo.jpg';
       formData.append('file', blobOrFile, fileName);
-      const res = await fetch('/api/upload', {
+      const res = await adminFetch('/api/upload', {
         method: 'POST',
         body: formData
       });
@@ -2447,12 +2490,13 @@
       }
       throw new Error(data.error || 'Server upload proxy rejected request');
     } catch (formDataErr) {
+      if (formDataErr && formDataErr.authExpired) throw formDataErr;
       console.warn('[UPLOAD] FormData proxy failed, trying base64 fallback:', formDataErr.message);
     }
 
     // Base64 fallback (for servers that only accept JSON body)
     const base64Data = await blobToBase64(blobOrFile);
-    const res = await fetch('/api/upload', {
+    const res = await adminFetch('/api/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ file: base64Data })
@@ -2677,8 +2721,18 @@
 
     // Check Persistent Admin Login State (Stay Logged In)
     // Default owner admin password reference: husenonlinemarketing1234
-    const isAuthed = (localStorage.getItem('hom_admin_logged_in') === 'true' || localStorage.getItem('husen_admin_auth') === 'true');
+    const hasLoginFlag = (localStorage.getItem('hom_admin_logged_in') === 'true' || localStorage.getItem('husen_admin_auth') === 'true');
+    // A saved login also needs an unexpired server session token; otherwise ask for the password again.
+    const isAuthed = hasLoginFlag && Boolean(getValidAdminToken());
     const savedUserStr = localStorage.getItem('hom_admin_user');
+    if (hasLoginFlag && !isAuthed) {
+      removeStorage('local', 'hom_admin_logged_in');
+      removeStorage('local', 'husen_admin_auth');
+      removeStorage('local', 'hom_admin_user');
+      removeStorage('local', ADMIN_TOKEN_KEY);
+      state.adminUnlocked = false;
+      state.currentUser = null;
+    }
     if (isAuthed) {
       state.adminUnlocked = true;
       try {
@@ -2724,6 +2778,8 @@
           localStorage.setItem('hom_admin_logged_in', 'true');
           localStorage.setItem('hom_admin_user', JSON.stringify(data.user));
           localStorage.setItem('husen_admin_auth', 'true');
+          if (data.token) setStorage('local', ADMIN_TOKEN_KEY, data.token);
+          else removeStorage('local', ADMIN_TOKEN_KEY);
 
           if (dom.adminAuthView) dom.adminAuthView.style.display = 'none';
           if (dom.adminDashboardView) dom.adminDashboardView.style.display = 'block';
@@ -2782,6 +2838,7 @@
     function logoutAdmin(msg = 'Logged out of Admin Portal') {
       removeStorage('local', 'husen_admin_auth');
       removeStorage('local', 'hom_admin_logged_in');
+      removeStorage('local', ADMIN_TOKEN_KEY);
       try {
         localStorage.removeItem('husen_admin_auth');
         localStorage.removeItem('hom_admin_logged_in');
@@ -2801,6 +2858,12 @@
     if (dom.adminLogoutBtn) {
       dom.adminLogoutBtn.addEventListener('click', () => logoutAdmin());
     }
+
+    // Server rejected the session (expired after ~12 h or signed out elsewhere) → back to the login form.
+    onAdminSessionExpired = () => {
+      if (state.adminUnlocked) logoutAdmin('Admin session expired. Please log in again.');
+      else removeStorage('local', ADMIN_TOKEN_KEY);
+    };
 
     // Admin Tabs (Products, Orders, Activity Log, Payment Accounts, Change Password)
     const tabs = [
@@ -2887,7 +2950,7 @@
         showToast('Verifying and updating password on server...', '⏳');
 
         try {
-          const res = await fetch('/api/admin/change-password', {
+          const res = await adminFetch('/api/admin/change-password', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2940,7 +3003,7 @@
 
         showToast(`Resetting password for "${staffUsername}"...`, '⏳');
         try {
-          const res = await fetch('/api/admin/reset-staff-password', {
+          const res = await adminFetch('/api/admin/reset-staff-password', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2976,20 +3039,29 @@
           chapaSecretKey: (dom.settingChapaKey ? dom.settingChapaKey.value : '').trim()
         };
 
-        state.settings = { ...state.settings, ...newSettings };
-        updateAccountDisplays();
-
         try {
-          await fetch('/api/settings', {
+          const res = await adminFetch('/api/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(newSettings)
           });
+          let data = {};
+          try { data = await res.json(); } catch (parseErr) {}
+          if (!res.ok || data.success === false) {
+            showToast(data.error || 'Could not save payment settings. Please try again.', '⚠️');
+            return;
+          }
+          // Keep the Chapa key out of page state; the server only reports whether one is saved.
+          const { chapaSecretKey, ...accountSettings } = newSettings;
+          state.settings = { ...state.settings, ...accountSettings, ...(data.settings || {}) };
+          if (dom.settingChapaKey) dom.settingChapaKey.value = '';
+          updateAccountDisplays();
+          showToast('Payment settings and Chapa key saved successfully!');
         } catch (err) {
-          console.warn('[SETTINGS NOTICE] Saved locally:', err.message);
+          if (err && err.authExpired) return;
+          console.warn('[SETTINGS NOTICE] Save failed:', err.message);
+          showToast('Could not save payment settings: ' + err.message, '⚠️');
         }
-
-        showToast('Payment settings and Chapa key saved successfully!');
       });
     }
 
@@ -3106,7 +3178,7 @@
         dom.btnTestSms.disabled = true;
         showToast('Testing SMS alert to 0907173634...', '📱');
         try {
-          const res = await fetch('/api/admin/test-sms', { method: 'POST' });
+          const res = await adminFetch('/api/admin/test-sms', { method: 'POST' });
           const data = await res.json();
           if (data.success) {
             showToast('Test SMS delivered successfully to 0907173634! ✓');
@@ -3162,7 +3234,7 @@
           if (confirm(`Are you sure you want to delete "${getLocString(prod.name, state.lang)}"?`)) {
             showToast('Deleting product from cloud...', '⏳');
             try {
-              const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
+              const res = await adminFetch(`/api/products/${id}`, { method: 'DELETE' });
               const data = await res.json();
               if (data.success && Array.isArray(data.products)) {
                 state.products = data.products;
@@ -3177,6 +3249,7 @@
               renderAdminProducts();
               showToast('Product permanently deleted! ✓');
             } catch (err) {
+              if (err && err.authExpired) return; // nothing was deleted; log in again first
               state.products = state.products.filter(p => String(p.id) !== String(id));
               try { localStorage.setItem('hom_products', JSON.stringify(state.products)); } catch (e) {}
               broadcastProductSync(state.products);
@@ -3232,7 +3305,7 @@
           showToast(`${getLocString(prod.name, state.lang)} is now ${targetInStock ? 'In Stock' : 'Out of Stock'}`);
 
           try {
-            const res = await fetch(`/api/products/${id}`, {
+            const res = await adminFetch(`/api/products/${id}`, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ inStock: targetInStock })
@@ -3634,13 +3707,13 @@
     try {
       let res;
       if (id) {
-        res = await fetch(`/api/products/${id}`, {
+        res = await adminFetch(`/api/products/${id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(productToSave)
         });
       } else {
-        res = await fetch('/api/products', {
+        res = await adminFetch('/api/products', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(productToSave)
@@ -3666,7 +3739,11 @@
       }
     } catch (err) {
       console.warn('[CLOUD PUSH NOTICE]', err.message);
-      showToast(id ? 'Product updated locally ✓' : 'Product published locally ✓');
+      if (err && err.authExpired) {
+        showToast('Not saved to the store: admin session expired. Please log in again.', '⚠️');
+      } else {
+        showToast(id ? 'Product updated locally ✓' : 'Product published locally ✓');
+      }
     } finally {
       state.isSavingProduct = false;
       if (dom.saveProductBtn) dom.saveProductBtn.disabled = false;
@@ -3677,7 +3754,7 @@
 
   async function fetchAdminOrders() {
     try {
-      const res = await fetch('/api/orders');
+      const res = await adminFetch('/api/orders');
       if (res.ok) {
         const data = await res.json();
         if (data.orders) {
@@ -3731,7 +3808,7 @@
     `;
 
     try {
-      const res = await fetch('/api/admin/activity-logs');
+      const res = await adminFetch('/api/admin/activity-logs');
       if (res.ok) {
         const data = await res.json();
         const logs = data.logs || [];

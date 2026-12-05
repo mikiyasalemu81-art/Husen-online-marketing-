@@ -74,9 +74,16 @@ class Cdp {
   constructor(url) {
     this.id = 0;
     this.pending = new Map();
+    this.lastNavigation = Date.now();
     this.ws = new WebSocket(url);
     this.ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
+      // The store reloads itself on a first visit (cache-buster redirect, service-worker
+      // takeover). Remember when the top frame last navigated so steps can wait it out.
+      if (msg.method === 'Page.frameNavigated' && !msg.params.frame.parentId) {
+        this.lastNavigation = Date.now();
+        console.log(`[shots] page     ${msg.params.frame.url.slice(0, 90)}`);
+      }
       if (!msg.id || !this.pending.has(msg.id)) return;
       const p = this.pending.get(msg.id);
       this.pending.delete(msg.id);
@@ -108,7 +115,21 @@ class Cdp {
       await sleep(400);
     }
   }
+  // `expression` is true AND the page has not navigated for `quietMs`.
+  async settle(expression, label, timeoutMs = 180000, quietMs = 6000) {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      await this.waitFor(expression, label, Math.max(1000, end - Date.now()));
+      if (Date.now() - this.lastNavigation >= quietMs) {
+        try { if (await this.eval(expression)) return; } catch (e) { /* reloaded meanwhile */ }
+      }
+      if (Date.now() > end) throw new Error(`Timed out waiting for ${label} (page kept reloading)`);
+      await sleep(500);
+    }
+  }
 }
+
+const NAV_ERROR = /navigated or closed|context was destroyed|Cannot find context|Execution context/i;
 
 // True once every image visible inside `root` has finished loading.
 const imagesReady = (root) => `(() => {
@@ -132,7 +153,11 @@ async function main() {
   const browser = spawn(exe, [
     headlessShell ? '--headless' : '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
-    '--mute-audio', '--disable-background-networking', '--disable-sync', '--lang=en-US', 'about:blank',
+    '--mute-audio', '--disable-background-networking', '--disable-sync', '--lang=en-US',
+    // Keep the memory footprint small (one renderer, no extra site-isolation processes).
+    '--renderer-process-limit=1', '--disable-site-isolation-trials', '--disable-component-update',
+    '--disable-features=site-per-process,Translate,OptimizationHints,MediaRouter',
+    'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   browser.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
@@ -143,7 +168,8 @@ async function main() {
   try {
     // DevTools prints "DevTools listening on ws://…" and writes <profile>/DevToolsActivePort.
     const portFile = path.join(profile, 'DevToolsActivePort');
-    const end = Date.now() + 180000; // slow machines can take minutes on a cold start
+    const startupMs = Number(arg('startup-timeout', '600')) * 1000; // slow, low-memory machines can take minutes
+    const end = Date.now() + startupMs;
     let port = null;
     while (!port) {
       const m = stderr.match(/DevTools listening on ws:\/\/[^:]+:(\d+)\//);
@@ -153,7 +179,7 @@ async function main() {
       } else if (exited !== null) {
         throw new Error(`Browser exited (code ${exited}) before DevTools started.\n${stderr.trim()}`);
       } else if (Date.now() > end) {
-        throw new Error(`Browser did not start DevTools within 3 minutes.\n${stderr.trim()}`);
+        throw new Error(`Browser did not start DevTools within ${startupMs / 1000}s (try closing other apps, or --startup-timeout=900).\n${stderr.trim()}`);
       } else await sleep(250);
     }
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
@@ -190,36 +216,105 @@ async function main() {
       console.log(`[shots] saved    ${shots[shots.length - 1]}`);
     };
 
-    // 1 — Home: header, search, categories and the first products
+    const GRID_READY = `document.querySelectorAll('#productGrid .product-card').length > 0`;
+    const GATE_OPEN = `(() => { const g = document.getElementById('languageGate'); return !!g && getComputedStyle(g).display !== 'none' && !g.classList.contains('hidden'); })()`;
+    const VIEW_OPEN = `document.getElementById('tgProductView').classList.contains('open')`;
+    const CART_COUNT = `(() => { try { return JSON.parse(localStorage.getItem('hom_cart') || '[]').length; } catch (e) { return 0; } })()`;
+    const warn = (e) => console.log('[shots] warning: ' + e.message + ' (capturing anyway)');
+
+    // First launch shows the store's language picker: choose English, as a new user would.
+    const chooseEnglish = async () => {
+      if (!(await cdp.eval(GATE_OPEN))) return;
+      await cdp.eval(`document.querySelector('#languageGate .gate-lang-btn[data-lang="en"]').click(), true`);
+      await cdp.waitFor(`!${GATE_OPEN}`, 'the language picker to close', 30000);
+      console.log('[shots] language English');
+    };
+    // Runs a step. If the store reloads itself during the step (even if the step "succeeded"),
+    // waits for the page to settle and redoes the step, so no shot shows a half-loaded page.
+    const step = async (label, fn) => {
+      for (let attempt = 1; ; attempt++) {
+        const navBefore = cdp.lastNavigation;
+        let error = null;
+        try { await chooseEnglish(); await fn(); } catch (e) { error = e; }
+        const reloaded = cdp.lastNavigation !== navBefore || (error && NAV_ERROR.test(error.message));
+        if (!reloaded) { if (error) throw error; return; }
+        if (attempt >= 4) throw error || new Error(`The page kept reloading during "${label}"`);
+        console.log(`[shots] page reloaded during "${label}", retrying`);
+        await cdp.settle(GRID_READY, 'the product grid');
+      }
+    };
+    const openProduct = async () => {
+      const id = await cdp.eval(`(() => {
+        const cards = [...document.querySelectorAll('#productGrid .product-card')];
+        const good = cards.find((c) => { const i = c.querySelector('img.product-img'); return i && i.naturalWidth > 0 && !/storage1\\.jpg/.test(i.src); }) || cards[0];
+        return good.getAttribute('data-id');
+      })()`);
+      await cdp.eval(`document.querySelector('#productGrid .product-card[data-id="${id}"]').click(), true`);
+      await cdp.waitFor(VIEW_OPEN, 'the product view');
+      await cdp.waitFor(imagesReady(`document.getElementById('tgProductView')`), 'product photos', 120000).catch(warn);
+    };
+
+    // Warm-up visit: the store's first-visit cache-buster redirect and the service worker's
+    // takeover reload happen here, not in the middle of a screenshot.
     await cdp.send('Page.navigate', { url: STORE_URL });
-    await cdp.waitFor(`document.readyState === 'complete' && document.querySelectorAll('#productGrid .product-card').length > 0`, 'the product grid', 120000);
-    const admin = await cdp.eval(`(() => { const b = document.getElementById('openAdminBtn'); return !!b && getComputedStyle(b).display !== 'none'; })()`);
-    if (admin) throw new Error('Admin button is visible: the native shell script was not applied');
-    await cdp.eval('window.scrollTo(0, 0), true');
-    await cdp.waitFor(imagesReady('document.body'), 'home images', 60000);
-    await capture('01-home.png');
+    await cdp.settle(GRID_READY, 'the product grid', 240000);
+    await cdp.waitFor(`!('serviceWorker' in navigator) || !!navigator.serviceWorker.controller`, 'the service worker', 90000)
+      .catch(() => console.log('[shots] note: service worker did not take control (continuing)'));
+    await cdp.settle(GRID_READY, 'the product grid', 180000, 8000);
+    await step('language', async () => {});
+
+    // Second, normal visit: what a returning app user sees.
+    await cdp.send('Page.navigate', { url: STORE_URL });
+    await cdp.settle(GRID_READY, 'the product grid', 240000, 8000);
+
+    // 1 — Home: header, search, categories and the first products
+    await step('home', async () => {
+      if (await cdp.eval(GATE_OPEN)) throw new Error('The language picker still covers the page');
+      const admin = await cdp.eval(`(() => { const b = document.getElementById('openAdminBtn'); return !!b && getComputedStyle(b).display !== 'none'; })()`);
+      if (admin) throw new Error('Admin button is visible: the native shell script was not applied');
+      await cdp.eval('window.scrollTo(0, 0), true');
+      await cdp.waitFor(imagesReady('document.body'), 'home images', 120000).catch(warn);
+      await capture('01-home.png');
+    });
 
     // 2 — Product view: the first product whose photo loaded (not the placeholder)
-    const id = await cdp.eval(`(() => {
-      const cards = [...document.querySelectorAll('#productGrid .product-card')];
-      const good = cards.find((c) => { const i = c.querySelector('img.product-img'); return i && i.naturalWidth > 0 && !/storage1\\.jpg/.test(i.src); }) || cards[0];
-      return good.getAttribute('data-id');
-    })()`);
-    await cdp.eval(`document.querySelector('#productGrid .product-card[data-id="${id}"]').click(), true`);
-    await cdp.waitFor(`document.getElementById('tgProductView').classList.contains('open')`, 'the product view');
-    await cdp.waitFor(imagesReady(`document.getElementById('tgProductView')`), 'product photos', 60000);
-    await capture('02-product.png');
+    await step('product', async () => {
+      if (!(await cdp.eval(VIEW_OPEN))) await openProduct();
+      await capture('02-product.png');
+    });
 
-    // 3 — Cart: add that product (local only) and open the cart drawer
-    await cdp.eval(`document.getElementById('tgAddToCartBtn').click(), true`);
-    await cdp.waitFor(`!document.getElementById('tgProductView').classList.contains('open')`, 'the product view to close');
-    await sleep(600);
-    await cdp.eval(`document.getElementById('openCartBtn').click(), true`);
-    await cdp.waitFor(`document.getElementById('cartBackdrop').classList.contains('open')`, 'the cart');
-    await cdp.waitFor(imagesReady(`document.getElementById('cartBackdrop')`), 'cart images', 60000);
-    await capture('03-cart.png');
+    // 3 — Cart: add the product (the cart lives in localStorage only) and open the cart drawer
+    await step('cart', async () => {
+      if (!(await cdp.eval(VIEW_OPEN)) && !(await cdp.eval(CART_COUNT))) await openProduct();
+      if (await cdp.eval(VIEW_OPEN)) {
+        await cdp.eval(`document.getElementById('tgAddToCartBtn').click(), true`);
+        await cdp.waitFor(`!${VIEW_OPEN}`, 'the product view to close');
+        await sleep(600);
+      }
+      await cdp.eval(`document.getElementById('openCartBtn').click(), true`);
+      await cdp.waitFor(`document.getElementById('cartBackdrop').classList.contains('open')`, 'the cart');
+      await cdp.waitFor(imagesReady(`document.getElementById('cartBackdrop')`), 'cart images', 120000).catch(warn);
+      // Let the "Added to your cart!" toast disappear so it doesn't cover the shot.
+      await cdp.waitFor(`document.querySelectorAll('.toast').length === 0`, 'the toast to fade', 15000).catch(warn);
+      await capture('03-cart.png');
+    });
 
     console.log(`\n[shots] done: ${shots.length} screenshots in ${path.relative(APP_DIR, OUT_DIR)}`);
+  } catch (e) {
+    // Leave evidence of what the page looked like when it failed.
+    if (cdp) {
+      try {
+        const state = await cdp.eval(`({ url: location.href, readyState: document.readyState,
+          cards: document.querySelectorAll('#productGrid .product-card').length,
+          grid: !!document.getElementById('productGrid'), text: (document.body ? document.body.innerText : '').slice(0, 300) })`);
+        console.log('[shots] page state at failure:', JSON.stringify(state, null, 1));
+        const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        const dbg = path.join(os.tmpdir(), 'husen-shots-failure.png');
+        fs.writeFileSync(dbg, Buffer.from(data, 'base64'));
+        console.log(`[shots] failure screenshot: ${dbg}`);
+      } catch (e2) { console.log('[shots] (could not read page state: ' + e2.message + ')'); }
+    }
+    throw e;
   } finally {
     try {
       if (cdp) { cdp.send('Browser.close').catch(() => {}); await sleep(800); cdp.ws.close(); }

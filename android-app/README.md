@@ -80,6 +80,7 @@ or `npm run run:device`.
 | `npm run sync` | generates `www/` from `www-src/` (store URL + inline logo), copies it + config into the Android project |
 | `npm run icons` | regenerates adaptive launcher icons from the repo's `icon-512.png` |
 | `npm run open` | opens the project in Android Studio |
+| `npm run screenshots` | re-creates the three 1080×1920 Play screenshots in `play-store/screenshots/` from the live store, using installed Chrome/Edge (or Playwright's Chromium) in headless mode with the app's own shell script. It only reads the store and never opens checkout. |
 
 Point a debug build at the local dev server (emulator → host machine):
 

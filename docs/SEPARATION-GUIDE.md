@@ -40,7 +40,17 @@ AfroMessage (SMS). Storefront re-reads `/api/products` **every 2 s**.
 
 **Environment variables.** `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `CLOUD_NAME`,
 `UPLOAD_PRESET`, `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` (optional signing),
-`ADMIN_PASSWORD`, `CHAPA_SECRET_KEY`, `SMS_API_KEY`, `OWNER_PHONE`, `PORT`.
+`ADMIN_PASSWORD`, `CHAPA_SECRET_KEY`, `SMS_API_KEY`, `OWNER_PHONE`, `PORT`, and (since the admin
+session update) `ADMIN_SESSION_SECRET`.
+
+**Admin sessions (later update).** `POST /api/admin/login` now also returns `{token, expiresAt}`:
+an HMAC-SHA256 token signed with `ADMIN_SESSION_SECRET`, valid about 12 hours, carrying the username
+and role (`api/_adminSession.js`). Every `/api/*` route except the storefront ones (GET products,
+categories, config and settings; `POST /api/orders/cod|manual`; `/api/chapa/*`; the login itself)
+requires `Authorization: Bearer <token>`. The built-in admin stores it as `hom_admin_token` next to
+`hom_admin_user`; the portal keeps it in its session entry. `GET /api/settings` returns the payment
+account fields plus `hasChapaKey` (never the key itself), and saving settings with a blank Chapa key
+keeps the stored one.
 
 **API routes** (all unchanged): `GET/POST /api/products`, `PUT/PATCH/DELETE /api/products/:id`,
 `GET/POST /api/settings`, `GET /api/config`, `GET /api/categories`, `GET /api/orders`,

@@ -7,13 +7,19 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-// 1. SUPABASE CREDENTIALS (from Environment Variables with fallbacks & robust whitespace/format sanitization)
+// 1. SUPABASE CREDENTIALS (from Environment Variables with robust whitespace/format sanitization)
+// The service-role key is read ONLY from the environment (Vercel → Settings → Environment Variables,
+// or .env for serve.js). It is never stored in the code.
 const rawSupabaseUrl = process.env.SUPABASE_URL || 'https://hhkaotnpohmkklbobplh.supabase.co';
-const rawSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || 
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhoa2FvdG5wb2hta2tsYm9icGxoIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5MjkxNjU5MCwiZXhwIjoyMTA4NDkyNTkwfQ.cU8TF5_eir7DEn6mBQhrxVueCZlW9VgQn6uE-LpdvWs';
+const rawSupabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
 const SUPABASE_URL = String(rawSupabaseUrl).replace(/^SB URL=\s*/i, '').replace(/^['"]|['"]$/g, '').trim();
 const SUPABASE_SERVICE_ROLE_KEY = String(rawSupabaseKey).replace(/^Bearer\s+/i, '').replace(/^service role key=\s*/i, '').replace(/^['"]|['"]$/g, '').trim();
+
+const MISSING_KEY_MESSAGE = 'SUPABASE_SERVICE_ROLE_KEY is not set. Add it to the environment (Vercel env vars or .env); database calls are disabled until then.';
+if (!SUPABASE_SERVICE_ROLE_KEY) {
+  console.error('[DB CONFIG ERROR] ' + MISSING_KEY_MESSAGE);
+}
 
 const LOCAL_PRODUCTS_FILE = path.join(__dirname, '..', 'data', 'products.json');
 const LOCAL_SETTINGS_FILE = path.join(__dirname, '..', 'data', 'settings.json');
@@ -47,6 +53,12 @@ function getSupabaseConfig() {
 function supabaseRequest(endpoint, { method = 'GET', body = null, headers = {} } = {}) {
   const { hostname, basePath } = getSupabaseConfig();
   const fullPath = `${basePath}/rest/v1/${endpoint}`;
+
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    const err = new Error(MISSING_KEY_MESSAGE);
+    err.code = 'SUPABASE_KEY_MISSING';
+    return Promise.reject(err);
+  }
 
   return new Promise((resolve, reject) => {
     const reqHeaders = {
@@ -589,20 +601,29 @@ async function getStoreSettings() {
 
 async function saveStoreSettings(settingsObj, actor = 'owner') {
   try {
+    const row = {
+      id: 'store_settings',
+      cbe_account: settingsObj.cbeAccount,
+      cbe_account_name: settingsObj.cbeAccountName,
+      telebirr_phone: settingsObj.telebirrPhone,
+      telebirr_account_name: settingsObj.telebirrAccountName,
+      updated_at: new Date().toISOString()
+    };
+    // Only write the Chapa key when a new one is given. Columns left out of a merge-duplicates
+    // upsert keep their stored value, so a blank key field never erases the saved key.
+    if (settingsObj.chapaSecretKey) {
+      row.chapa_secret_key = settingsObj.chapaSecretKey;
+    }
     await supabaseRequest('settings', {
       method: 'POST',
       headers: { 'Prefer': 'resolution=merge-duplicates' },
-      body: [{
-        id: 'store_settings',
-        cbe_account: settingsObj.cbeAccount,
-        cbe_account_name: settingsObj.cbeAccountName,
-        telebirr_phone: settingsObj.telebirrPhone,
-        telebirr_account_name: settingsObj.telebirrAccountName,
-        chapa_secret_key: settingsObj.chapaSecretKey || '',
-        updated_at: new Date().toISOString()
-      }]
+      body: [row]
     });
-    await logActivity(actor, 'UPDATE_SETTINGS', 'store_settings', settingsObj);
+    // Never copy the secret itself into the audit trail.
+    const logDetails = { ...settingsObj };
+    if (logDetails.chapaSecretKey) logDetails.chapaSecretKey = '(updated)';
+    else delete logDetails.chapaSecretKey;
+    await logActivity(actor, 'UPDATE_SETTINGS', 'store_settings', logDetails);
     return true;
   } catch (e) {
     console.warn('[DB] Failed to save settings in Supabase:', e.message);

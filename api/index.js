@@ -2,16 +2,27 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-const SMS_API_KEY = String(process.env.SMS_API_KEY || 'RLVE915IEZOJLRO847T4PL8OVCZIOT4RLUCALL63').trim();
+// Secrets come only from the environment (Vercel env vars). Nothing secret is hard-coded here.
+const SMS_API_KEY = String(process.env.SMS_API_KEY || '').trim();
 const CHAPA_SECRET_KEY = String(process.env.CHAPA_SECRET_KEY || 'CHASECK_TEST-sample').trim();
 const OWNER_PHONE = String(process.env.OWNER_PHONE || '0907173634').trim();
 const CLOUD_NAME = String(process.env.CLOUD_NAME || 'trkihe9m').trim();
 const UPLOAD_PRESET = String(process.env.UPLOAD_PRESET || 'Husenonlinemarketing').trim();
-const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || 'husenonlinemarketing1234').trim();
+// Optional owner "master" password. When ADMIN_PASSWORD is not set, only stored accounts can sign in.
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
 
 const { getStoreData, saveStoreData } = require('./cloudStorage.js');
 const { hashPassword, verifyPassword, getDefaultUsers, sanitizeUser } = require('./authHelper.js');
 const db = require('./db.js');
+const adminSession = require('./_adminSession.js');
+
+if (!SMS_API_KEY) {
+  console.warn('[CONFIG] SMS_API_KEY is not set: order SMS alerts will be rejected by the gateway until it is added.');
+}
+
+function matchesAdminPassword(password) {
+  return Boolean(ADMIN_PASSWORD) && typeof password === 'string' && password === ADMIN_PASSWORD;
+}
 
 // Default initial products
 const DEFAULT_PRODUCTS = [
@@ -382,6 +393,18 @@ module.exports = async function handler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
 
+  // --- ADMIN SESSION GUARD ---
+  // Storefront routes stay public (see isPublicApiRoute in _adminSession.js); every other
+  // /api/* route needs "Authorization: Bearer <token>" from POST /api/admin/login.
+  if (adminSession.requiresAdmin(req.method, pathname)) {
+    const auth = adminSession.authorize(req);
+    if (!auth.ok) {
+      res.setHeader('Cache-Control', 'no-store');
+      for (const [name, value] of Object.entries(auth.headers)) res.setHeader(name, value);
+      return res.status(auth.status).json(auth.body);
+    }
+  }
+
   // --- API ROUTE: Products CRUD ---
   if (pathname === '/api/products') {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
@@ -443,15 +466,19 @@ module.exports = async function handler(req, res) {
   // --- API ROUTE: Settings ---
   if (pathname === '/api/settings') {
     if (req.method === 'GET') {
+      // Public: payment account details for checkout, plus hasChapaKey. The Chapa secret never leaves the server.
       const settings = await db.getStoreSettings();
-      return res.status(200).json({ success: true, settings });
+      return res.status(200).json({ success: true, settings: adminSession.toPublicSettings(settings) });
     }
     if (req.method === 'POST') {
       try {
-        const newSettings = await getRequestBody(req);
-        await db.saveStoreSettings(newSettings, 'owner');
+        const update = adminSession.settingsUpdateFromBody(await getRequestBody(req));
+        const saved = await db.saveStoreSettings(update, 'owner');
+        if (!saved) {
+          return res.status(500).json({ success: false, error: 'Could not save settings to the database. Please try again.' });
+        }
         const settings = await db.getStoreSettings();
-        return res.status(200).json({ success: true, settings });
+        return res.status(200).json({ success: true, settings: adminSession.toPublicSettings(settings) });
       } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
       }
@@ -670,6 +697,9 @@ module.exports = async function handler(req, res) {
       if (!password) {
         return res.status(400).json({ success: false, error: 'Password is required' });
       }
+      if (!adminSession.isConfigured()) {
+        return res.status(503).json({ success: false, error: adminSession.NOT_CONFIGURED_MESSAGE });
+      }
 
       const store = await getStoreData();
       const users = store.users && store.users.length > 0 ? store.users : getDefaultUsers();
@@ -686,13 +716,16 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      const isLegacyOwner = (!matchedUser || matchedUser.role === 'owner') && password === ADMIN_PASSWORD;
+      const isLegacyOwner = (!matchedUser || matchedUser.role === 'owner') && matchesAdminPassword(password);
 
       if ((matchedUser && verifyPassword(password, matchedUser.passwordHash)) || isLegacyOwner) {
         const userObj = matchedUser ? sanitizeUser(matchedUser) : { id: 'usr-owner', username: 'owner', name: 'Store Owner', role: 'owner' };
+        const { token, expiresAt } = adminSession.issueToken(userObj);
         return res.status(200).json({
           success: true,
-          user: userObj
+          user: userObj,
+          token,
+          expiresAt
         });
       } else {
         return res.status(401).json({ success: false, error: 'Incorrect username or password' });
@@ -724,7 +757,7 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      const isLegacyMatch = password === ADMIN_PASSWORD;
+      const isLegacyMatch = matchesAdminPassword(password);
 
       if ((matchedUser && verifyPassword(password, matchedUser.passwordHash)) || isLegacyMatch) {
         const userObj = matchedUser ? sanitizeUser(matchedUser) : { id: 'usr-owner', username: 'owner', name: 'Store Owner', role: 'owner' };
@@ -772,7 +805,7 @@ module.exports = async function handler(req, res) {
 
       const user = users[userIndex];
       const isCurrentValid = verifyPassword(currentPassword, user.passwordHash) ||
-                             (user.role === 'owner' && currentPassword === ADMIN_PASSWORD);
+                             (user.role === 'owner' && matchesAdminPassword(currentPassword));
 
       if (!isCurrentValid) {
         return res.status(401).json({ success: false, error: 'Current password is incorrect' });
@@ -824,7 +857,7 @@ module.exports = async function handler(req, res) {
 
       const ownerUser = users.find(u => u.username.toLowerCase() === ownerUsername && u.role === 'owner');
       const isOwnerValid = (ownerUser && verifyPassword(ownerPassword, ownerUser.passwordHash)) ||
-                           ownerPassword === ADMIN_PASSWORD;
+                           matchesAdminPassword(ownerPassword);
 
       if (!isOwnerValid) {
         return res.status(403).json({ success: false, error: 'Invalid owner credentials' });
@@ -971,8 +1004,9 @@ module.exports = async function handler(req, res) {
       };
       orders.unshift(pendingOrder);
 
-      const store = await getStoreData();
-      const activeKey = (store && store.settings && store.settings.chapaSecretKey) || process.env.CHAPA_SECRET_KEY || CHAPA_SECRET_KEY;
+      // Key saved from the admin Payment settings (database), else the CHAPA_SECRET_KEY env var.
+      const storedSettings = await db.getStoreSettings();
+      const activeKey = (storedSettings && storedSettings.chapaSecretKey) || process.env.CHAPA_SECRET_KEY || CHAPA_SECRET_KEY;
 
       const chapaPayload = {
         amount: reqData.amount.toString(),

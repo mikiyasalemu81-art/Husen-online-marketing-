@@ -1,0 +1,26 @@
+{
+  "name": "husen-android-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native Android (Capacitor) container for the live Husen Online Marketing storefront. Does not modify the website.",
+  "scripts": {
+    "icons": "node scripts/make-icon-sources.js && capacitor-assets generate --android --assetPath resources --iconBackgroundColor \"#d92a2a\" --iconBackgroundColorDark \"#d92a2a\"",
+    "sync": "node scripts/prepare-www.js && cap sync android",
+    "open": "cap open android",
+    "apk:debug": "npm run sync && node scripts/gradle.js assembleDebug",
+    "apk:release": "npm run sync && node scripts/gradle.js assembleRelease",
+    "aab:release": "npm run sync && node scripts/gradle.js bundleRelease",
+    "run:device": "npm run sync && cap run android",
+    "screenshots": "node scripts/capture-play-screenshots.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^8.6.3",
+    "typescript": "^5.9.3"
+  }
+}

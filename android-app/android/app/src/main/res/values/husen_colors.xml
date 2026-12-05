@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Storefront palette (style.css: primary-red and bg-page variables) -->
+    <color name="husen_brand_red">#D92A2A</color>
+    <color name="husen_brand_red_dark">#B81E1E</color>
+    <color name="husen_page_bg">#FAF7F5</color>
+</resources>

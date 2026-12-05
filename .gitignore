@@ -2,3 +2,15 @@
 .env.local
 node_modules/
 *.log
+
+# Environment files (any variant). The committed template stays visible.
+.env*
+!.env.example
+
+# Android release signing secrets, wherever they are placed
+*.jks
+*.keystore
+keystore.properties
+
+# Vercel CLI project link
+.vercel

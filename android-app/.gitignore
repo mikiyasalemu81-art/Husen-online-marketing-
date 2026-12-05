@@ -1,0 +1,6 @@
+node_modules/
+# Generated from www-src/ by scripts/prepare-www.js
+www/
+# Built, signed binaries (re-create with npm run aab:release / apk:release)
+release/*.aab
+release/*.apk

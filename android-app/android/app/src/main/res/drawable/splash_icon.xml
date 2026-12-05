@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash logo: the launcher foreground, shrunk so the round badge sits inside the
+     Android 12+ splash icon mask (content must fit a circle of 2/3 of the icon size). -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@mipmap/ic_launcher_foreground"
+    android:inset="19%" />

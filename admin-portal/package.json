@@ -1,0 +1,12 @@
+{
+  "name": "husen-admin-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone admin portal for Husen Online Marketing. Static site; uses the store's existing /api.",
+  "scripts": {
+    "build": "node scripts/check.js",
+    "dev": "node dev-server.js",
+    "dev:local-api": "node dev-server.js --api=http://localhost:3000"
+  },
+  "license": "ISC"
+}

@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Husen Admin</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Private management portal for Husen Online Marketing.">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="color-scheme" content="light dark">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Husen Admin">
+  <link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+
+  <!-- ============ LOGIN ============ -->
+  <main class="auth-screen" id="authScreen">
+    <form class="auth-card" id="loginForm" novalidate>
+      <img src="assets/icon-192.png" alt="" class="auth-logo" width="72" height="72">
+      <h1 class="auth-title">Husen Admin</h1>
+      <p class="auth-sub">Sign in to manage the store catalog, orders and payment accounts.</p>
+
+      <label class="field">
+        <span class="field-label">Account</span>
+        <select id="loginAccount" class="input">
+          <option value="owner">Store Owner (ሁሴን)</option>
+          <option value="staff">Staff Member</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Password</span>
+        <span class="pw-wrap">
+          <input type="password" id="loginPassword" class="input" autocomplete="current-password" placeholder="Enter password" required>
+          <button type="button" class="pw-toggle" data-toggle-pw="loginPassword" aria-label="Show password">Show</button>
+        </span>
+      </label>
+
+      <label class="check">
+        <input type="checkbox" id="loginRemember">
+        <span>Keep me signed in on this device</span>
+      </label>
+
+      <p class="form-error" id="loginError" role="alert" hidden></p>
+
+      <button type="submit" class="btn btn-primary btn-block" id="loginSubmit">Sign in</button>
+      <a class="auth-store-link" id="authStoreLink" href="#" target="_blank" rel="noopener">Open customer store ↗</a>
+    </form>
+  </main>
+
+  <!-- ============ APP SHELL ============ -->
+  <div class="app" id="appShell" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <img src="assets/icon-192.png" alt="" width="34" height="34">
+        <div class="brand-text">
+          <strong>Husen Admin</strong>
+          <span class="live" id="liveStatus" title="Catalog sync status"><i class="dot"></i><span id="liveStatusText">Connecting…</span></span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a class="btn btn-ghost btn-sm hide-sm" id="topStoreLink" href="#" target="_blank" rel="noopener">View store ↗</a>
+        <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn" title="Refresh all data">↻<span class="hide-sm"> Refresh</span></button>
+        <span class="user-chip" id="userChip" title="Signed-in account"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="logoutBtn">Sign out</button>
+      </div>
+    </header>
+
+    <section class="metrics" aria-label="Store summary">
+      <div class="metric"><span>Products</span><strong id="mProducts">–</strong></div>
+      <div class="metric"><span>In stock</span><strong class="ok" id="mInStock">–</strong></div>
+      <div class="metric"><span>Out of stock</span><strong class="bad" id="mOutStock">–</strong></div>
+      <div class="metric"><span>Orders</span><strong id="mOrders">–</strong></div>
+      <div class="metric"><span>Order value</span><strong id="mRevenue">–</strong></div>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Admin sections">
+      <button type="button" role="tab" class="tab active" data-tab="products" aria-selected="true">Products <span class="badge" id="tabProductsCount">0</span></button>
+      <button type="button" role="tab" class="tab" data-tab="orders" aria-selected="false">Orders <span class="badge" id="tabOrdersCount">0</span></button>
+      <button type="button" role="tab" class="tab" data-tab="activity" aria-selected="false">Activity</button>
+      <button type="button" role="tab" class="tab" data-tab="payments" aria-selected="false">Payment accounts</button>
+      <button type="button" role="tab" class="tab" data-tab="account" aria-selected="false">Account</button>
+    </nav>
+
+    <!-- ---------- PRODUCTS ---------- -->
+    <section class="pane" id="pane-products" role="tabpanel">
+      <div class="toolbar">
+        <input type="search" id="prodSearch" class="input search" placeholder="Search name or category…" aria-label="Search products">
+        <div class="seg" role="group" aria-label="Stock filter">
+          <button type="button" class="seg-btn active" data-filter="all">All</button>
+          <button type="button" class="seg-btn" data-filter="in">In stock</button>
+          <button type="button" class="seg-btn" data-filter="out">Out of stock</button>
+        </div>
+        <div class="toolbar-end">
+          <button type="button" class="btn btn-ghost btn-sm" id="exportCsvBtn">Export CSV</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="exportJsonBtn">Export JSON</button>
+          <button type="button" class="btn btn-primary" id="addProductBtn">+ Add product</button>
+        </div>
+      </div>
+      <div class="prod-list" id="productList" aria-live="polite">
+        <div class="empty">Loading catalog…</div>
+      </div>
+    </section>
+
+    <!-- ---------- ORDERS ---------- -->
+    <section class="pane" id="pane-orders" role="tabpanel" hidden>
+      <div class="toolbar">
+        <input type="search" id="orderSearch" class="input search" placeholder="Search order ID, customer, phone…" aria-label="Search orders">
+        <div class="toolbar-end">
+          <button type="button" class="btn btn-ghost btn-sm" id="reloadOrdersBtn">↻ Reload orders</button>
+        </div>
+      </div>
+      <div class="order-list" id="orderList"><div class="empty">Loading orders…</div></div>
+    </section>
+
+    <!-- ---------- ACTIVITY ---------- -->
+    <section class="pane" id="pane-activity" role="tabpanel" hidden>
+      <div class="toolbar">
+        <p class="pane-desc">Audit trail of product, stock, price and password changes (latest 100).</p>
+        <div class="toolbar-end">
+          <button type="button" class="btn btn-ghost btn-sm" id="reloadActivityBtn">↻ Reload</button>
+        </div>
+      </div>
+      <div class="activity-list" id="activityList"><div class="empty">Open this tab to load the activity log.</div></div>
+    </section>
+
+    <!-- ---------- PAYMENTS ---------- -->
+    <section class="pane" id="pane-payments" role="tabpanel" hidden>
+      <form id="settingsForm" class="card-form">
+        <p class="pane-desc">These details are shown to customers on the website and in the Android app at checkout.</p>
+        <fieldset class="card">
+          <legend>Commercial Bank of Ethiopia (CBE)</legend>
+          <label class="field"><span class="field-label">Account number</span><input type="text" id="setCbeAccount" class="input" required inputmode="numeric"></label>
+          <label class="field"><span class="field-label">Account holder name</span><input type="text" id="setCbeName" class="input" required></label>
+        </fieldset>
+        <fieldset class="card">
+          <legend>Telebirr</legend>
+          <label class="field"><span class="field-label">Phone number</span><input type="text" id="setTelebirrPhone" class="input" required inputmode="tel"></label>
+          <label class="field"><span class="field-label">Account name</span><input type="text" id="setTelebirrName" class="input" required></label>
+        </fieldset>
+        <fieldset class="card">
+          <legend>Chapa payment gateway</legend>
+          <label class="field">
+            <span class="field-label">Secret key (CHASECK_TEST-… or CHASECK_LIVE-…)</span>
+            <span class="pw-wrap">
+              <input type="password" id="setChapaKey" class="input" autocomplete="off" placeholder="CHASECK_TEST-…">
+              <button type="button" class="pw-toggle" data-toggle-pw="setChapaKey" aria-label="Show key">Show</button>
+            </span>
+          </label>
+          <p class="hint">Get it from <a href="https://dashboard.chapa.co" target="_blank" rel="noopener">dashboard.chapa.co</a>.</p>
+        </fieldset>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" id="saveSettingsBtn">Save payment accounts</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ---------- ACCOUNT ---------- -->
+    <section class="pane" id="pane-account" role="tabpanel" hidden>
+      <div class="account-grid">
+        <form id="changePwForm" class="card" novalidate>
+          <h2 class="card-title">Change your password</h2>
+          <p class="hint">Signed in as <strong id="acctUsername">–</strong> (<span id="acctRole">–</span>). Passwords are hashed on the server (PBKDF2).</p>
+          <label class="field"><span class="field-label">Current password</span>
+            <span class="pw-wrap"><input type="password" id="pwCurrent" class="input" autocomplete="current-password" required><button type="button" class="pw-toggle" data-toggle-pw="pwCurrent" aria-label="Show password">Show</button></span>
+          </label>
+          <label class="field"><span class="field-label">New password (min 8 characters)</span>
+            <span class="pw-wrap"><input type="password" id="pwNew" class="input" autocomplete="new-password" minlength="8" required><button type="button" class="pw-toggle" data-toggle-pw="pwNew" aria-label="Show password">Show</button></span>
+          </label>
+          <label class="field"><span class="field-label">Confirm new password</span>
+            <span class="pw-wrap"><input type="password" id="pwConfirm" class="input" autocomplete="new-password" minlength="8" required><button type="button" class="pw-toggle" data-toggle-pw="pwConfirm" aria-label="Show password">Show</button></span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="changePwBtn">Update password</button>
+        </form>
+
+        <form id="staffResetForm" class="card" novalidate hidden>
+          <h2 class="card-title">Reset a staff password <span class="owner-tag">Owner only</span></h2>
+          <label class="field"><span class="field-label">Staff account</span>
+            <select id="staffSelect" class="input"><option value="staff">staff (Staff Member)</option></select>
+          </label>
+          <label class="field"><span class="field-label">Your owner password</span>
+            <span class="pw-wrap"><input type="password" id="staffOwnerPw" class="input" autocomplete="current-password" required><button type="button" class="pw-toggle" data-toggle-pw="staffOwnerPw" aria-label="Show password">Show</button></span>
+          </label>
+          <label class="field"><span class="field-label">New staff password (min 8 characters)</span>
+            <span class="pw-wrap"><input type="password" id="staffNewPw" class="input" autocomplete="new-password" minlength="8" required><button type="button" class="pw-toggle" data-toggle-pw="staffNewPw" aria-label="Show password">Show</button></span>
+          </label>
+          <label class="field"><span class="field-label">Confirm new staff password</span>
+            <span class="pw-wrap"><input type="password" id="staffConfirmPw" class="input" autocomplete="new-password" minlength="8" required><button type="button" class="pw-toggle" data-toggle-pw="staffConfirmPw" aria-label="Show password">Show</button></span>
+          </label>
+          <button type="submit" class="btn btn-primary" id="staffResetBtn">Reset staff password</button>
+        </form>
+
+        <div class="card">
+          <h2 class="card-title">Order SMS alerts</h2>
+          <p class="hint">Sends a test order alert through the SMS gateway to the owner phone configured on the server.</p>
+          <button type="button" class="btn btn-ghost" id="testSmsBtn">Send test SMS</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ PRODUCT EDITOR ============ -->
+  <dialog class="sheet" id="editorDialog" aria-labelledby="editorTitle">
+    <form id="editorForm" class="sheet-inner" novalidate>
+      <header class="sheet-head">
+        <h2 id="editorTitle">Add product</h2>
+        <button type="button" class="icon-btn" id="editorClose" aria-label="Close editor">✕</button>
+      </header>
+
+      <div class="sheet-body">
+        <input type="hidden" id="edId">
+
+        <label class="field"><span class="field-label">Product name *</span>
+          <input type="text" id="edName" class="input" placeholder="e.g. Electric Kettle 2.0L Stainless" required>
+        </label>
+
+        <div class="row-2">
+          <label class="field"><span class="field-label">Category *</span>
+            <input type="text" id="edCategory" class="input" list="categoryOptions" placeholder="e.g. Kitchen" autocomplete="off" required>
+            <datalist id="categoryOptions"></datalist>
+          </label>
+          <label class="field"><span class="field-label">Price (ETB) *</span>
+            <input type="number" id="edPrice" class="input" min="1" step="any" inputmode="decimal" placeholder="e.g. 1500" required>
+          </label>
+        </div>
+
+        <details class="trans" id="edTransBox">
+          <summary>Category translations (optional)</summary>
+          <div class="row-3">
+            <label class="field"><span class="field-label">Amharic</span><input type="text" id="edCatAm" class="input" placeholder="ለምሳሌ፡ ማብሰያ"></label>
+            <label class="field"><span class="field-label">Afaan Oromoo</span><input type="text" id="edCatOm" class="input" placeholder="fk. Kushiinaa"></label>
+            <label class="field"><span class="field-label">English</span><input type="text" id="edCatEn" class="input" placeholder="e.g. Kitchen"></label>
+          </div>
+        </details>
+
+        <label class="field"><span class="field-label">Short description / specs *</span>
+          <textarea id="edDesc" class="input" rows="4" placeholder="Key features, warranty, what's in the box…" required></textarea>
+        </label>
+
+        <div class="photos">
+          <div class="photos-head">
+            <div>
+              <span class="field-label">Photos</span>
+              <p class="hint">First photo is the storefront cover. Use ◀ ▶ to reorder.</p>
+            </div>
+            <input type="file" id="edFiles" accept="image/*" multiple hidden>
+            <button type="button" class="btn btn-ghost btn-sm" id="edUploadBtn">Upload photos</button>
+          </div>
+          <div class="upload-list" id="edUploads"></div>
+          <div class="thumbs" id="edThumbs"></div>
+          <details class="presets">
+            <summary>Use a sample photo</summary>
+            <div class="preset-row">
+              <button type="button" class="chip" data-preset="public/images/storage1.jpg">Storage</button>
+              <button type="button" class="chip" data-preset="public/images/blender1.jpg">Blender 1</button>
+              <button type="button" class="chip" data-preset="public/images/blender2.jpg">Blender 2</button>
+              <button type="button" class="chip" data-preset="public/images/vest1.jpg">Vest</button>
+              <button type="button" class="chip" data-preset="public/images/melanix.jpg">Melanix</button>
+            </div>
+          </details>
+        </div>
+
+        <label class="switch-row">
+          <span>
+            <strong>Available in stock</strong>
+            <small>When off, the product is hidden from the website and Android app.</small>
+          </span>
+          <span class="switch"><input type="checkbox" id="edInStock" checked><i></i></span>
+        </label>
+      </div>
+
+      <footer class="sheet-foot">
+        <button type="button" class="btn btn-ghost" id="editorCancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="editorSave">Publish product</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ============ CONFIRM DIALOG ============ -->
+  <dialog class="confirm" id="confirmDialog" aria-labelledby="confirmTitle">
+    <form method="dialog" class="confirm-inner">
+      <h2 id="confirmTitle">Delete product?</h2>
+      <p id="confirmText"></p>
+      <div class="confirm-actions">
+        <button value="cancel" class="btn btn-ghost">Cancel</button>
+        <button value="ok" class="btn btn-danger" id="confirmOk">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="assets/config.js"></script>
+  <script src="assets/api.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
